@@ -1,0 +1,16 @@
+{
+  "name": "js-convent-school-erp",
+  "private": true,
+  "version": "7.0.0",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "db:migrate": "wrangler d1 migrations apply js-convent-school-erp --remote",
+    "dev": "wrangler dev",
+    "test:smoke": "node tests/worker_smoke.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
