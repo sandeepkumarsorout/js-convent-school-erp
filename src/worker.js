@@ -3,7 +3,7 @@ const json=(v,s=200)=>new Response(JSON.stringify(v),{status:s,headers:{"Content
 const enc=new TextEncoder(), dec=new TextDecoder();
 const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b)));
 const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
-async function pinHash(pin,salt){const k=await crypto.subtle.importKey('raw',enc.encode(String(pin)),'PBKDF2',false,['deriveBits']);return b64(await crypto.subtle.deriveBits({name:'PBKDF2',salt:unb64(salt),iterations:210000,hash:'SHA-256'},k,256));}
+async function pinHash(pin,salt){const k=await crypto.subtle.importKey('raw',enc.encode(String(pin)),'PBKDF2',false,['deriveBits']);return b64(await crypto.subtle.deriveBits({name:'PBKDF2',salt:unb64(salt),iterations:100000,hash:'SHA-256'},k,256));}
 async function sign(p,secret){const body=b64(enc.encode(JSON.stringify(p))),k=await crypto.subtle.importKey('raw',enc.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);return body+'.'+b64(await crypto.subtle.sign('HMAC',k,enc.encode(body)));}
 async function verify(t,secret){try{const [body,sig]=t.split('.'),k=await crypto.subtle.importKey('raw',enc.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['verify']);if(!await crypto.subtle.verify('HMAC',k,unb64(sig),enc.encode(body)))return null;const p=JSON.parse(dec.decode(unb64(body)));return p.exp>Date.now()?p:null;}catch{return null;}}
 function legacyHash(pin){let h=2166136261;for(const c of 'JSC-V6:'+String(pin)){h^=c.charCodeAt(0);h=Math.imul(h,16777619);}return 'local-'+(h>>>0).toString(16);}
