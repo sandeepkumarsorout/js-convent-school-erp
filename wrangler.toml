@@ -5,7 +5,7 @@ compatibility_date = "2026-11-30"
 [[d1_databases]]
 binding = "DB"
 database_name = "js-convent-school-erp"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "ea985d4f-a91b-4106-a98d-e1cce46846c7"
 migrations_dir = "migrations"
 
 [assets]
