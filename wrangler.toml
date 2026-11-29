@@ -1,6 +1,6 @@
 name = "js-convent-school-erp"
 main = "src/worker.js"
-compatibility_date = "2026-11-30"
+compatibility_date = "2026-11-29"
 
 [[d1_databases]]
 binding = "DB"
