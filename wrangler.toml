@@ -1,4 +1,4 @@
-name = "js-convent-school-erp"
+name = "jsconvent-school-erp"
 main = "src/worker.js"
 compatibility_date = "2026-11-29"
 
