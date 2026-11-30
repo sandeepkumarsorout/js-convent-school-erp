@@ -6,7 +6,7 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "deploy": "wrangler deploy",
-    "db:migrate": "wrangler d1 migrations apply js-convent-school-erp --remote",
+    "db:migrate": "wrangler d1 migrations apply jsconvent-school-db --remote",
     "dev": "wrangler dev",
     "test:smoke": "node tests/worker_smoke.mjs"
   },
