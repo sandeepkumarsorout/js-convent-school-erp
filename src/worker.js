@@ -30,7 +30,29 @@ async function handle(req,env){if(req.method==='OPTIONS')return new Response(nul
  if(path==='/api/status'&&req.method==='GET'){try{const r=await env.DB.prepare("SELECT COUNT(*) n FROM users WHERE role='admin' AND active=1").first();return json({ok:true,adminConfigured:r.n>0});}catch{return json({ok:false,error:'D1 not ready'},503);}}
  if(path==='/api/admin/setup'&&req.method==='POST'){const b=await req.json().catch(()=>({}));if(!b.username||!/^[0-9]{4,12}$/.test(String(b.pin||'')))return json({error:'Username and 4–12 digit PIN required'},400);const c=await env.DB.prepare("SELECT COUNT(*) n FROM users WHERE role='admin'").first();if(c.n)return json({error:'Admin already configured'},409);const salt=b64(crypto.getRandomValues(new Uint8Array(16))),ph=await pinHash(b.pin,salt);await env.DB.prepare('INSERT INTO users(id,username,role,salt,pin_hash) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),String(b.username).trim(),'admin',salt,ph).run();return json({ok:true},201);}
  if(path==='/api/login'&&req.method==='POST')return login(await req.json().catch(()=>({})),env);
- const token=(req.headers.get('Authorization')||'').replace(/^Bearer\s+/i,'');const session=token?await verify(token,env.SESSION_SECRET):null;if(!session)return json({error:'Authentication required'},401);
+ const token=(req.headers.get('Authorization')||'').replace(/^Bearer\s+/i,'');const session=token?await verify(token,env.SESSION_SECRET):null;if(!session)return json({error:'Authentication required'},401);const liveUser=await env.DB.prepare('SELECT id,role,active FROM users WHERE id=?').bind(session.sub).first();if(!liveUser||liveUser.active===0||liveUser.role!==session.role)return json({error:'Session revoked. Please log in again.'},401);
+ if(path==='/api/admin/pin'&&req.method==='POST'){
+  if(session.role!=='admin')return json({error:'Only Main Admin can change account PINs'},403);
+  const b=await req.json().catch(()=>({})),currentPin=String(b.currentPin||''),newPin=String(b.newPin||''),confirmPin=String(b.confirmPin||''),targetRole=String(b.targetRole||'admin'),mobile=norm(b.mobile||'');
+  if(!/^\d{4,12}$/.test(currentPin)||!/^\d{4,12}$/.test(newPin))return json({error:'Current and new PIN must be 4–12 digits'},400);
+  if(newPin!==confirmPin)return json({error:'New PIN and confirmation do not match'},400);
+  if(currentPin===newPin)return json({error:'New PIN must be different from current PIN'},400);
+  const admin=await env.DB.prepare("SELECT * FROM users WHERE id=? AND role='admin' AND active=1").bind(session.sub).first();
+  if(!admin||await pinHash(currentPin,admin.salt)!==admin.pin_hash)return json({error:'Admin PIN verification failed'},401);
+  let username=admin.username;
+  if(targetRole==='staff'||targetRole==='parent'){
+   if(mobile.length!==10)return json({error:'Select a valid 10-digit mobile number'},400);
+   const d=await dataset(env);
+   const exists=targetRole==='staff'?(d.staff||[]).some(x=>norm(x.mobile)===mobile&&(x.status||'Active')!=='Inactive'):(d.parentAccounts||[]).some(x=>norm(x.mobile)===mobile);
+   if(!exists)return json({error:'Active staff or parent account not found'},404);
+   username=targetRole+':'+mobile;
+  } else if(targetRole!=='admin') return json({error:'Invalid target account type'},400);
+  const salt=b64(crypto.getRandomValues(new Uint8Array(16))),ph=await pinHash(newPin,salt);
+  await env.DB.prepare('DELETE FROM users WHERE username=?').bind(username).run();
+  await env.DB.prepare('INSERT INTO users(id,username,role,salt,pin_hash,active) VALUES(?,?,?,?,?,1)').bind(crypto.randomUUID(),username,targetRole,salt,ph).run();
+  await env.DB.prepare('INSERT INTO audit_log(id,actor,action,data_key) VALUES(?,?,?,?)').bind(crypto.randomUUID(),session.username,'pin_change',username).run();
+  return json({ok:true,forceLogout:targetRole==='admin',message:targetRole==='admin'?'Admin PIN changed successfully':'Account PIN reset successfully'});
+ }
  if(path==='/api/data'&&req.method==='GET'){const d=await dataset(env);if(session.role==='admin')return json({ok:true,data:d});const view=session.role==='parent'?filterParent(d,session.mobile):filterStaff(d,session.mobile);if(!view)return json({error:'Account no longer active'},403);return json({ok:true,data:view});}
  if(path==='/api/data'&&req.method==='PUT'){const b=await req.json().catch(()=>null);if(!b||!b.data||typeof b.data!=='object'||Array.isArray(b.data))return json({error:'Expected {data:{...}}'},400);const old=await dataset(env),incoming=b.data;
   if(session.role==='admin'){const allowed=['settings','students','fees','classFeeSettings','familyAccounts','familyPayments','attendance','exams','staff','timetable','transport','expenses','inventory','certificates','parentAccounts','classwork','leaveRequests','announcements'];const next={...old};for(const k of allowed)if(k in incoming)next[k]=incoming[k];if(enc.encode(JSON.stringify(next)).length>1800000)return json({error:'School dataset is larger than the safe D1 record limit. Move large CW/HW attachments to object storage or reduce attachment size.'},413);for(const a of (next.parentAccounts||[])){const before=(old.parentAccounts||[]).find(x=>norm(x.mobile)===norm(a.mobile));if(before&&before.pinHash!==a.pinHash)await env.DB.prepare('DELETE FROM users WHERE username=?').bind('parent:'+norm(a.mobile)).run();}for(const a of (next.staff||[])){const before=(old.staff||[]).find(x=>norm(x.mobile)===norm(a.mobile));if(before&&before.pinHash!==a.pinHash)await env.DB.prepare('DELETE FROM users WHERE username=?').bind('staff:'+norm(a.mobile)).run();}await writeDataset(env,next,session.username);return json({ok:true,saved:Object.keys(incoming).length});}
