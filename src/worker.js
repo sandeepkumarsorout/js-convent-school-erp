@@ -53,6 +53,19 @@ async function handle(req,env){if(req.method==='OPTIONS')return new Response(nul
   await env.DB.prepare('INSERT INTO audit_log(id,actor,action,data_key) VALUES(?,?,?,?)').bind(crypto.randomUUID(),session.username,'pin_change',username).run();
   return json({ok:true,forceLogout:targetRole==='admin',message:targetRole==='admin'?'Admin PIN changed successfully':'Account PIN reset successfully'});
  }
+ if(path==='/api/sms/send'&&req.method==='POST'){
+  if(session.role!=='admin')return json({error:'Only Main Admin can send school SMS'},403);
+  if(!env.MSG91_AUTHKEY||!env.MSG91_TEMPLATE_ID)return json({error:'MSG91 is not configured. Add Worker secrets MSG91_AUTHKEY and MSG91_TEMPLATE_ID first.'},503);
+  const b=await req.json().catch(()=>({})),items=Array.isArray(b.recipients)?b.recipients:[];
+  if(!items.length||items.length>100)return json({error:'Send between 1 and 100 recipients per request.'},400);
+  const recipients=[];
+  for(const item of items){let mobile=norm(item.mobile);if(mobile.length===10)mobile='91'+mobile;if(!/^91[6-9][0-9]{9}$/.test(mobile))return json({error:'Invalid Indian mobile number in recipient list.'},400);recipients.push({mobiles:mobile,VAR1:String(item.VAR1||'').slice(0,100),VAR2:String(item.VAR2||'').slice(0,500),VAR3:String(item.VAR3||'').slice(0,100)});}
+  let upstream;try{upstream=await fetch('https://control.msg91.com/api/v5/flow',{method:'POST',headers:{'accept':'application/json','authkey':env.MSG91_AUTHKEY,'content-type':'application/json'},body:JSON.stringify({template_id:env.MSG91_TEMPLATE_ID,recipients})});}catch(e){return json({error:'SMS gateway connection failed.'},502)}
+  const result=await upstream.json().catch(()=>({message:'Invalid gateway response'}));
+  if(!upstream.ok||result.type==='error'||result.hasError===true)return json({error:result.message||'MSG91 rejected the SMS request.'},502);
+  await env.DB.prepare('INSERT INTO audit_log(id,actor,action,data_key) VALUES(?,?,?,?)').bind(crypto.randomUUID(),session.username,'sms_send',String(recipients.length)+' recipients').run();
+  return json({ok:true,accepted:recipients.length,gateway:result});
+ }
  if(path==='/api/data'&&req.method==='GET'){const d=await dataset(env);if(session.role==='admin')return json({ok:true,data:d});const view=session.role==='parent'?filterParent(d,session.mobile):filterStaff(d,session.mobile);if(!view)return json({error:'Account no longer active'},403);return json({ok:true,data:view});}
  if(path==='/api/data'&&req.method==='PUT'){const b=await req.json().catch(()=>null);if(!b||!b.data||typeof b.data!=='object'||Array.isArray(b.data))return json({error:'Expected {data:{...}}'},400);const old=await dataset(env),incoming=b.data;
   if(session.role==='admin'){const allowed=['settings','students','fees','classFeeSettings','familyAccounts','familyPayments','attendance','exams','staff','timetable','transport','expenses','inventory','certificates','parentAccounts','classwork','leaveRequests','announcements'];const next={...old};for(const k of allowed)if(k in incoming)next[k]=incoming[k];if(enc.encode(JSON.stringify(next)).length>1800000)return json({error:'School dataset is larger than the safe D1 record limit. Move large CW/HW attachments to object storage or reduce attachment size.'},413);for(const a of (next.parentAccounts||[])){const before=(old.parentAccounts||[]).find(x=>norm(x.mobile)===norm(a.mobile));if(before&&before.pinHash!==a.pinHash)await env.DB.prepare('DELETE FROM users WHERE username=?').bind('parent:'+norm(a.mobile)).run();}for(const a of (next.staff||[])){const before=(old.staff||[]).find(x=>norm(x.mobile)===norm(a.mobile));if(before&&before.pinHash!==a.pinHash)await env.DB.prepare('DELETE FROM users WHERE username=?').bind('staff:'+norm(a.mobile)).run();}await writeDataset(env,next,session.username);return json({ok:true,saved:Object.keys(incoming).length});}
