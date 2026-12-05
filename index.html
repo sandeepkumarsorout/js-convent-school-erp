@@ -22,29 +22,14 @@
 <small>MAIN MENU</small><button class="active" data-page="dashboard">▦ Dashboard</button><button data-page="studentSearch">🔎 Student Profile Search</button><button data-page="students">♙ Students / Admission</button><button data-page="fees">₹ Fee Management</button><button data-page="attendance">✓ Attendance</button><button data-page="exams">▤ Exams & Results</button>
 <small>ADMINISTRATION</small><button data-page="staff">♟ Staff & Payroll</button><button data-page="parents">♙ Parent Login Setup</button><button data-page="classwork">▤ CW / HW Monitor</button><button data-page="leaves">▣ Leave Approval</button><button data-page="announcements">📢 Parent Notices</button><button data-page="timetable">◷ Time Table</button><button data-page="transport">▰ Transport</button><button data-page="expenses">↗ Expenses</button><button data-page="inventory">▣ Inventory</button><button data-page="certificates">▤ Certificates / TC</button>
 <small>SYSTEM</small><button data-page="reports">▥ Reports</button><button data-page="settings">⚙ Settings & Backup</button></nav></aside>
-<main class="main"><header class="top"><div style="display:flex;align-items:center;gap:12px"><button class="btn secondary hamb" id="hamb">☰</button><div><h1 id="pageTitle">Dashboard</h1><div class="sub">JS Convent School, Sondh · Academic Session <span id="sessionLabel">2026–27</span></div></div></div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><select id="appLanguageSelect" aria-label="Language" onchange="setLanguage(this.value)" style="padding:7px;border:1px solid var(--line);border-radius:8px"><option value="hi">हिंदी</option><option value="en">English</option></select><div class="pill">● Offline Ready</div></div></header><div id="content"></div><div class="footer">JS CONVENT SCHOOL, SONDH · School ERP V7 · CW/HW FIX 05-DEC-2026-B</div></main></div>
+<main class="main"><header class="top"><div style="display:flex;align-items:center;gap:12px"><button class="btn secondary hamb" id="hamb">☰</button><div><h1 id="pageTitle">Dashboard</h1><div class="sub">JS Convent School, Sondh · Academic Session <span id="sessionLabel">2026–27</span></div></div></div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><select id="appLanguageSelect" aria-label="Language" onchange="setLanguage(this.value)" style="padding:7px;border:1px solid var(--line);border-radius:8px"><option value="hi">हिंदी</option><option value="en">English</option></select><div class="pill">● Offline Ready</div></div></header><div id="content"></div><div class="footer">JS CONVENT SCHOOL, SONDH · School ERP V7</div></main></div>
 <div class="modal" id="modal"><div class="dialog"><h2 id="modalTitle">Add Record</h2><form id="recordForm"><div class="formgrid" id="formFields"></div><div class="dialog-foot"><button type="button" class="btn secondary" id="cancel">Cancel</button><button class="btn" type="submit">Save Record</button></div></form></div></div>
 <script>
 const $=s=>document.querySelector(s);const dbKey='jsconvent_erp_v1';let db=JSON.parse(localStorage.getItem(dbKey)||'null')||{settings:{school:'JS CONVENT SCHOOL, SONDH',session:'2026–27',address:'Sondh, Haryana',phone:''},students:[],fees:[],familyAccounts:[],familyPayments:[],attendance:[],exams:[],staff:[],timetable:[],transport:[],expenses:[],inventory:[],certificates:[]};db.familyAccounts=db.familyAccounts||[];db.familyPayments=db.familyPayments||[];db.parentAccounts=db.parentAccounts||[];db.classwork=db.classwork||[];db.leaveRequests=db.leaveRequests||[];db.announcements=db.announcements||[];let cloudToken=localStorage.getItem('jsc_cloud_token')||'',cloudSyncTimer=null,cloudSyncBusy=false,cloudPollHandle=null;
 function cloudMode(){return location.protocol!=='file:';}
 async function api(path,opts={}){let h={'Content-Type':'application/json',...(opts.headers||{})};if(cloudToken)h.Authorization='Bearer '+cloudToken;let r=await fetch(path,{...opts,headers:h});let j=await r.json().catch(()=>({error:'Invalid server response'}));if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j;}
 function save(){localStorage.setItem(dbKey,JSON.stringify(db));if(cloudToken&&currentUser){clearTimeout(cloudSyncTimer);cloudSyncTimer=setTimeout(()=>syncCloudSave(),700);}}
-async function syncCloudSave(){
- cloudSyncTimer=null;
- if(!cloudToken)return false;
- if(cloudSyncBusy){await new Promise(resolve=>setTimeout(resolve,550));return syncCloudSave();}
- cloudSyncBusy=true;
- try{
-  let copy={...db};delete copy.adminAuth;
-  await api('/api/data',{method:'PUT',body:JSON.stringify({data:copy})});
-  let b=$('.top .cloud-state');if(b)b.textContent='● Cloud Synced';
-  return true;
- }catch(e){
-  console.error(e);let b=$('.top .cloud-state');if(b)b.textContent='● Sync Error';
-  alert('Cloud sync नहीं हो पाया: '+e.message+'। आपका local data सुरक्षित रखा गया है।');
-  return false;
- }finally{cloudSyncBusy=false;}
-}
+async function syncCloudSave(){cloudSyncTimer=null;if(!cloudToken)return;if(cloudSyncBusy){cloudSyncTimer=setTimeout(()=>syncCloudSave(),500);return;}cloudSyncBusy=true;try{let copy={...db};delete copy.adminAuth;await api('/api/data',{method:'PUT',body:JSON.stringify({data:copy})});let b=$('.top .cloud-state');if(b)b.textContent='● Cloud Synced';}catch(e){console.error(e);let b=$('.top .cloud-state');if(b)b.textContent='● Sync Error';alert('Cloud sync नहीं हो पाया: '+e.message+'। आपका local data सुरक्षित रखा गया है।')}finally{cloudSyncBusy=false;}}
 async function loadCloudData(){let r=await api('/api/data');let keys=Object.keys(r.data||{});if(keys.length){db={...db,...r.data};localStorage.setItem(dbKey,JSON.stringify(db));return 'downloaded'}return 'empty';}
 function startCloudPolling(){if(cloudPollHandle)clearInterval(cloudPollHandle);if(!cloudToken)return;cloudPollHandle=setInterval(async()=>{if(!cloudToken||!currentUser||cloudSyncBusy||cloudSyncTimer)return;if($('.modal.show')||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))return;try{let r=await api('/api/data');if(!r.data)return;db={...db,...r.data};localStorage.setItem(dbKey,JSON.stringify(db));if(currentUser.role==='admin')render();else if(currentUser.role==='parent'){currentUser.kids=db.students||[];$('#content').innerHTML=parentPortal()}else $('#content').innerHTML=staffPortal();}catch(e){if(String(e.message).includes('Authentication')){clearInterval(cloudPollHandle);alert('Cloud session समाप्त हो गई है। कृपया दोबारा Login करें।');logout();}}},20000);}
 
@@ -132,58 +117,50 @@ function staffPortal(){let st=db.staff.find(x=>x._id===currentUser.staffId);if(!
 function classOptions(list){let arr=String(list||'').split(',').map(x=>x.trim()).filter(Boolean);if(!arr.length)arr=['Nursery','LKG','UKG','I','II','III','IV','V','VI','VII','VIII','IX','X','XI','XII'];return arr.map(x=>`<option>${esc(x)}</option>`).join('')}
 let editingClassworkId=null;
 function periodLabel(v){let n=Number(v)||1;return `${n}${n===1?'st':n===2?'nd':n===3?'rd':'th'} Period`}function loadClassworkDay(){let date=$('#cwDate')?.value,st=db.staff.find(x=>x._id===currentUser.staffId);for(let n=1;n<=8;n++){let w=db.classwork.find(x=>x.staffId===st?._id&&x.date===date&&Number(x.period)===n);$('#cwClass'+n).value=w?.class||'';$('#cwCW'+n).value=w?.cw||'';$('#cwHW'+n).value=w?.hw||''}}function clearClassworkForm(){for(let n=1;n<=8;n++){ $('#cwClass'+n).value='';$('#cwCW'+n).value='';$('#cwHW'+n).value=''}}function editMyClasswork(rid){let w=db.classwork.find(x=>x._id===rid),st=db.staff.find(x=>x._id===currentUser.staffId);if(!w||!st||w.staffId!==st._id)return alert('आप केवल अपना CW/HW edit कर सकते हैं।');$('#cwDate').value=w.date||'';loadClassworkDay();document.querySelector('.portal-wrap .section.card:nth-of-type(2)')?.scrollIntoView({behavior:'smooth',block:'start'});}
-function cancelClassworkEdit(){clearClassworkForm()}async function saveClasswork(){
+function cancelClassworkEdit(){clearClassworkForm()}
+async function saveClasswork(){
  let st=db.staff.find(x=>x._id===currentUser.staffId),date=$('#cwDate')?.value;
- if(!st)return alert('Staff account नहीं मिला।');
+ if(!st)return alert('Staff account नहीं मिला। दोबारा Login करें।');
  if(!date)return alert('तारीख चुनें।');
- // Validate all eight periods before changing any saved record.
- let entries=[];
+ const next=[],stamp=new Date().toISOString();
  for(let n=1;n<=8;n++){
   let cls=$('#cwClass'+n).value.trim(),cw=$('#cwCW'+n).value.trim(),hw=$('#cwHW'+n).value.trim();
-  if((cw||hw)&&!cls)return alert(`${periodLabel(n)} के लिए Class चुनें।`);
-  if(cls&&!cw&&!hw)return alert(`${periodLabel(n)} में CW या HW में से कुछ लिखें, या Class खाली छोड़ें।`);
-  entries.push({n,cls,cw,hw});
+  if(!cls&&!cw&&!hw)continue;
+  if(!cls)return alert(`${periodLabel(n)} के लिए Class चुनें।`);
+  if(!cw&&!hw)return alert(`${periodLabel(n)} में CW या HW में से कुछ लिखें।`);
+  let old=db.classwork.find(w=>w.staffId===st._id&&w.date===date&&Number(w.period)===n);
+  next.push({...old,_id:old?old._id:id(),staffId:st._id,teacher:st.name,date,class:cls,period:n,periodLabel:periodLabel(n),subject:old?.subject||'',topic:old?.topic||'',cw,hw,notes:old?.notes||'',createdAt:old?.createdAt||stamp,updatedAt:stamp});
  }
- let changed=0;
- for(const e of entries){
-  let old=db.classwork.find(w=>w.staffId===st._id&&w.date===date&&Number(w.period)===e.n);
-  if(!e.cls&&!e.cw&&!e.hw){if(old)db.classwork=db.classwork.filter(w=>w._id!==old._id);continue;}
-  let obj={staffId:st._id,teacher:st.name,date,class:e.cls,period:e.n,periodLabel:periodLabel(e.n),subject:'',topic:'',cw:e.cw,hw:e.hw,notes:'',updatedAt:new Date().toISOString()};
-  if(old)Object.assign(old,obj);else{obj._id=id();obj.createdAt=new Date().toISOString();db.classwork.push(obj);}
-  changed++;
- }
+ const previous=db.classwork;
+ const other=previous.filter(w=>!(w.staffId===st._id&&w.date===date&&Number(w.period)>=1&&Number(w.period)<=8));
+ db.classwork=[...other,...next];
+ localStorage.setItem(dbKey,JSON.stringify(db));
+ const btn=$('#cwSaveBtn');if(btn){btn.disabled=true;btn.textContent='Saving…'}
  try{
-  save();
-  if(cloudToken){clearTimeout(cloudSyncTimer);cloudSyncTimer=null;let ok=await syncCloudSave();if(!ok){alert('डेटा इस डिवाइस पर सेव है, लेकिन Cloud पर सेव होने की पुष्टि नहीं मिली। कृपया Cloud Sync स्थिति जाँचें; सफल संदेश नहीं दिखाया गया।');return;}}
- }catch(e){alert('डेटा सेव नहीं हो पाया: '+e.message);return;}
- alert(`आज के ${changed} Period का CW/HW Cloud पर सेव हो गया।`);
- $('#content').innerHTML=staffPortal();
+  if(cloudToken){
+   if(cloudSyncTimer){clearTimeout(cloudSyncTimer);cloudSyncTimer=null;}
+   while(cloudSyncBusy)await new Promise(resolve=>setTimeout(resolve,100));
+   cloudSyncBusy=true;
+   try{await api('/api/data',{method:'PUT',body:JSON.stringify({data:{classwork:db.classwork}})});}
+   finally{cloudSyncBusy=false;}
+  }
+  localStorage.setItem(dbKey,JSON.stringify(db));
+  alert(cloudToken?`आज के ${next.length} Period का CW/HW सर्वर पर सफलतापूर्वक सेव हो गया। अब Parent Login में संबंधित कक्षा को दिखाई देगा।`:`आज के ${next.length} Period का CW/HW इस ब्राउज़र में सेव हो गया। Online दिखाने के लिए Cloud Login आवश्यक है।`);
+  $('#content').innerHTML=staffPortal();
+ }catch(e){
+  db.classwork=previous;localStorage.setItem(dbKey,JSON.stringify(db));
+  alert('CW/HW सर्वर पर सेव नहीं हुआ। आपका पिछला रिकॉर्ड सुरक्षित रखा गया है। कारण: '+e.message);
+  $('#content').innerHTML=staffPortal();
+ }finally{let b=$('#cwSaveBtn');if(b){b.disabled=false;b.textContent='Save Daily CW / HW'}}
 }
 function submitLeave(){let st=db.staff.find(x=>x._id===currentUser.staffId),from=$('#lvFrom').value,to=$('#lvTo').value,reason=$('#lvReason').value.trim();if(!from||!to||to<from||!reason)return alert('सही तारीखें और Leave Reason भरें।');let days=Math.round((new Date(to)-new Date(from))/86400000)+1;db.leaveRequests.push({_id:id(),staffId:st._id,staff:st.name,from,to,days,reason,status:'Pending',createdAt:new Date().toISOString()});save();alert('Leave Request Admin को भेज दी गई।');$('#content').innerHTML=staffPortal()}
 function adminLeavesPage(){let rows=db.leaveRequests.slice().reverse();return `<div class="section card"><h2>Staff & Student Leave Requests / कर्मचारी एवं विद्यार्थी अवकाश आवेदन</h2><p class="muted">Parent Login से आए विद्यार्थी आवेदन और Staff के आवेदन दोनों यहाँ दिखाई देंगे।</p>${rows.length?`<div class="table-wrap"><table><thead><tr><th>Request Type</th><th>Staff / Student</th><th>Parent / Class</th><th>From</th><th>To</th><th>Days</th><th>Reason</th><th>Status</th><th>Admin Note</th><th>Action</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${x.requesterType==='parent'?'Student Leave':'Staff Leave'}</td><td>${esc(x.requesterType==='parent'?x.student:x.staff)}</td><td>${esc(x.requesterType==='parent'?(x.parentName+' · '+(x.studentClass||'')):(x.staff||''))}</td><td>${esc(x.from)}</td><td>${esc(x.to)}</td><td>${x.days}</td><td>${esc(x.leaveType?x.leaveType+' — ':'')}${esc(x.reason)}</td><td><span class="badge ${x.status==='Approved'?'status-approved':x.status==='Rejected'?'status-rejected':'status-pending'}">${esc(x.status)}</span></td><td><input id="note_${x._id}" value="${esc(x.adminNote||'')}" placeholder="Note" style="max-width:130px"></td><td><button class="btn secondary" onclick="setLeaveStatus('${x._id}','Approved')">Approve</button> <button class="btn danger" onclick="setLeaveStatus('${x._id}','Rejected')">Reject</button></td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">अभी कोई Leave Request नहीं है।</div>'}</div>`}
 function setLeaveStatus(rid,status){let x=db.leaveRequests.find(x=>x._id===rid);if(!x)return;x.status=status;x.adminNote=$('#note_'+rid)?.value||'';save();render()}
 let adminEditingCWId=null;
-function adminClassworkPage(){
- let rows=db.classwork.slice().sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))||Number(a.period||0)-Number(b.period||0));
- let w=adminEditingCWId?db.classwork.find(x=>x._id===adminEditingCWId):null;
- let editForm=w?`<div class="card" style="margin:12px 0;background:#f8faff"><h3 style="margin-top:0">CW/HW रिकॉर्ड सुधारें</h3><div class="formgrid"><div class="field"><label>Date</label><input type="date" id="adminCWDate" value="${esc(w.date||'')}"></div><div class="field"><label>Class</label><input id="adminCWClass" value="${esc(w.class||'')}"></div><div class="field"><label>Classwork (CW)</label><textarea id="adminCWCW">${esc(w.cw||'')}</textarea></div><div class="field"><label>Homework (HW)</label><textarea id="adminCWHW">${esc(w.hw||'')}</textarea></div><div class="field" style="grid-column:1/-1"><label>Admin Note (optional)</label><textarea id="adminCWNotes">${esc(w.adminNote||'')}</textarea></div></div><div class="actions" style="margin-top:12px"><button class="btn" onclick="saveAdminClassworkEdit()">Update CW/HW</button><button class="btn secondary" onclick="cancelAdminClassworkEdit()">Cancel</button></div></div>`:'';
- return `<div class="section card"><h2>Uploaded Daily Classwork / Homework</h2><p class="muted">Staff द्वारा Period-wise भेजा गया CW/HW यहाँ दिखाई देगा। Admin यहाँ से रिकॉर्ड सुधार सकता है।</p>${editForm}${rows.length?`<div class="table-wrap"><table><thead><tr><th>Date</th><th>Period</th><th>Class</th><th>Teacher</th><th>CW</th><th>HW</th><th>Action</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${esc(x.date)}</td><td>${esc(x.periodLabel||periodLabel(x.period||1))}</td><td>${esc(x.class)}</td><td>${esc(x.teacher||'')}</td><td>${esc(x.cw||'')}</td><td>${esc(x.hw||'')}</td><td><button class="btn secondary" onclick="editAdminClasswork('${x._id}')">Edit</button></td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">अभी कोई CW/HW अपलोड नहीं हुआ।</div>'}</div>`;
-}
+function adminClassworkPage(){let rows=db.classwork.slice().sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))||Number(a.period||0)-Number(b.period||0));return `<div class="section card"><h2>Uploaded Daily Classwork / Homework</h2><p class="muted">Staff द्वारा Period-wise भेजा गया CW/HW यहाँ दिखाई देगा।</p>${rows.length?`<div class="table-wrap"><table><thead><tr><th>Date</th><th>Period</th><th>Class</th><th>Teacher</th><th>CW</th><th>HW</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${esc(x.date)}</td><td>${esc(x.periodLabel||periodLabel(x.period||1))}</td><td>${esc(x.class)}</td><td>${esc(x.teacher||'')}</td><td>${esc(x.cw||'')}</td><td>${esc(x.hw||'')}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">अभी कोई CW/HW अपलोड नहीं हुआ।</div>'}</div>`}
 function editAdminClasswork(rid){if(!currentUser||currentUser.role!=='admin')return alert('केवल Admin CW/HW सुधार सकता है।');if(!db.classwork.some(x=>x._id===rid))return alert('रिकॉर्ड नहीं मिला।');adminEditingCWId=rid;render();document.getElementById('adminCWDate')?.scrollIntoView({behavior:'smooth',block:'center'});}
 function cancelAdminClassworkEdit(){adminEditingCWId=null;render()}
-async function saveAdminClassworkEdit(){
- if(!currentUser||currentUser.role!=='admin')return alert('केवल Admin यह बदलाव सेव कर सकता है।');
- let w=db.classwork.find(x=>x._id===adminEditingCWId);if(!w)return alert('रिकॉर्ड नहीं मिला।');
- let date=$('#adminCWDate')?.value,cls=$('#adminCWClass')?.value.trim(),cw=$('#adminCWCW')?.value.trim()||'',hw=$('#adminCWHW')?.value.trim()||'',notes=$('#adminCWNotes')?.value.trim()||'';
- if(!date||!cls||(!cw&&!hw))return alert('Date, Class और CW/HW में से कम से कम एक जानकारी भरें।');
- let before={...w};
- Object.assign(w,{date,class:cls,cw,hw,adminNote:notes,updatedAt:new Date().toISOString(),adminEditedAt:new Date().toISOString(),adminEditedBy:'Administrator'});
- try{
-  save();
-  if(cloudToken){clearTimeout(cloudSyncTimer);cloudSyncTimer=null;let ok=await syncCloudSave();if(!ok){Object.assign(w,before);save();return alert('Cloud पर Update की पुष्टि नहीं मिली। बदलाव इस डिवाइस पर वापस पुराने रिकॉर्ड में कर दिया गया है।');}}
-  adminEditingCWId=null;render();alert('CW/HW रिकॉर्ड Cloud पर अपडेट हो गया।');
- }catch(e){Object.assign(w,before);save();alert('Update नहीं हुआ: '+e.message);}
-}
+async function saveAdminClassworkEdit(){if(!currentUser||currentUser.role!=='admin')return alert('केवल Admin यह बदलाव सेव कर सकता है।');let w=db.classwork.find(x=>x._id===adminEditingCWId);if(!w)return alert('रिकॉर्ड नहीं मिला।');let date=$('#adminCWDate').value,cls=$('#adminCWClass').value.trim(),subject=$('#adminCWSubject').value.trim(),topic=$('#adminCWTopic').value.trim(),cw=$('#adminCWCW').value.trim(),hw=$('#adminCWHW').value.trim(),notes=$('#adminCWNotes').value.trim(),files=[...($('#adminCWFiles').files||[])];if(!date||!cls||!subject||(!topic&&!cw&&!hw))return alert('Date, Class, Subject और Topic/CW/HW में से जानकारी भरें।');if(files.length>3||files.some(f=>f.size>350*1024)||files.reduce((n,f)=>n+f.size,0)>800*1024)return alert('अधिकतम 3 files चुनें। हर file 350 KB तक और कुल 800 KB तक हो।');try{let attachments=files.length?await Promise.all(files.map(f=>new Promise((resolve,reject)=>{let r=new FileReader();r.onload=()=>resolve({name:f.name,type:f.type,data:r.result});r.onerror=reject;r.readAsDataURL(f)}))):null;let before={...w};Object.assign(w,{date,class:cls,subject,topic,cw,hw,notes,updatedAt:new Date().toISOString(),adminEditedAt:new Date().toISOString(),adminEditedBy:'Administrator'});if(attachments)w.attachments=attachments;try{save()}catch(e){Object.assign(w,before);return alert('सेव नहीं हुआ। आपका पुराना रिकॉर्ड सुरक्षित रखा गया है।')}adminEditingCWId=null;render();alert('CW/HW सफलतापूर्वक अपडेट हो गया। Parent Login में भी संशोधित रिकॉर्ड दिखेगा।')}catch(e){alert('Attachments पढ़े नहीं जा सके। पुराना रिकॉर्ड सुरक्षित है।')}}
 function openClassAttachment(rid,index){let w=db.classwork.find(x=>x._id===rid),a=w?.attachments?.[index];if(!a)return;let win=window.open();if(!win)return alert('Browser ने नई window रोक दी।');win.document.write(`<title>${esc(a.name)}</title><iframe src="${a.data}" style="width:100%;height:100vh;border:0"></iframe>`)}
 function importBackupBeforeLogin(e){let f=e.target.files[0];if(!f)return;let r=new FileReader();r.onload=()=>{try{let x=JSON.parse(r.result);if(!x.students||!x.settings)throw 0;if(confirm('यह backup मौजूदा local data को replace करेगा। पहले सुनिश्चित करें कि यही सही backup है।')){db={...x,parentAccounts:x.parentAccounts||[],classwork:x.classwork||[],leaveRequests:x.leaveRequests||[],announcements:x.announcements||[],familyAccounts:x.familyAccounts||[],familyPayments:x.familyPayments||[]};localStorage.setItem(dbKey,JSON.stringify(db));alert('Backup import हो गया। अब Admin Login setup करें।');location.reload()}}catch(_){alert('यह सही School ERP backup JSON नहीं है।')}};r.readAsText(f)}
 
