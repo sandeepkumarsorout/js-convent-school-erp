@@ -30,8 +30,8 @@ async function dataset(env){const r=await env.DB.prepare("SELECT data_json,updat
 async function writeDataset(env,d,actor,expectedRevision){
  await ensureClassworkAttachmentTable(env);
  const clean=JSON.parse(JSON.stringify(d));
- // First persist every new/updated file. Do not delete old rows until the dataset
- // pointer has been committed successfully; this protects files on failed saves.
+ // Persist new/updated attachments before the dataset pointer. If this fails,
+ // abort the dataset save so the UI never claims that a file was safely stored.
  for(const w of (clean.classwork||[])){
   const files=Array.isArray(w.attachments)?w.attachments:[];
   const safe=[];
@@ -54,21 +54,38 @@ async function writeDataset(env,d,actor,expectedRevision){
   result=await env.DB.prepare("INSERT INTO app_data(data_key,data_json,updated_at) SELECT ?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE NOT EXISTS (SELECT 1 FROM app_data WHERE data_key='dataset')").bind('dataset',payload).run();
  }
  if(!result?.meta?.changes)throw new Error('DATASET_CONFLICT');
- // Only after the dataset save succeeds, remove attachments that are no longer
- // referenced. If classwork is intentionally empty, clearing this table is valid.
- for(const w of (clean.classwork||[])){
-  const keepIds=(Array.isArray(w.attachments)?w.attachments:[]).map(a=>String(a?.attachmentId||'')).filter(Boolean);
-  if(keepIds.length){
-   const marks=keepIds.map(()=>'?').join(',');
-   await env.DB.prepare(`DELETE FROM classwork_attachments WHERE work_id=? AND attachment_id NOT IN (${marks})`).bind(String(w._id),...keepIds).run();
-  }else{
-   await env.DB.prepare("DELETE FROM classwork_attachments WHERE work_id=?").bind(String(w._id)).run();
+
+ // The primary dataset is now committed. Maintenance work must never turn a
+ // successful save into a failed Cloud Sync response.
+ try{
+  const workRows=Array.isArray(clean.classwork)?clean.classwork:[];
+  // Only prune when the dataset actually contains classwork rows. An empty or
+  // omitted classwork array must not wipe the attachment store.
+  if(workRows.length){
+   for(const w of workRows){
+    const keepIds=(Array.isArray(w.attachments)?w.attachments:[]).map(a=>String(a?.attachmentId||'')).filter(Boolean);
+    if(keepIds.length){
+     const marks=keepIds.map(()=>'?').join(',');
+     await env.DB.prepare(`DELETE FROM classwork_attachments WHERE work_id=? AND attachment_id NOT IN (${marks})`).bind(String(w._id),...keepIds).run();
+    }
+    // When keepIds is empty, leave existing rows untouched. A missing/partial
+    // attachment list is not proof that old files should be deleted.
+   }
+   const workIds=workRows.map(w=>String(w._id||'')).filter(Boolean);
+   if(workIds.length){
+    const marks=workIds.map(()=>'?').join(',');
+    await env.DB.prepare(`DELETE FROM classwork_attachments WHERE work_id NOT IN (${marks})`).bind(...workIds).run();
+   }
   }
+ }catch(e){
+  console.warn('ERP_ATTACHMENT_CLEANUP_DEFERRED',String(e?.message||e));
  }
- const workIds=(clean.classwork||[]).map(w=>String(w._id||'')).filter(Boolean);
- if(workIds.length){const marks=workIds.map(()=>'?').join(',');await env.DB.prepare(`DELETE FROM classwork_attachments WHERE work_id NOT IN (${marks})`).bind(...workIds).run();}
- else {await env.DB.prepare('DELETE FROM classwork_attachments').run();}
- await env.DB.prepare('INSERT INTO audit_log(id,actor,action,data_key) VALUES(?,?,?,?)').bind(crypto.randomUUID(),actor,'dataset_update','dataset').run();
+ try{
+  await env.DB.prepare('INSERT INTO audit_log(id,actor,action,data_key) VALUES(?,?,?,?)').bind(crypto.randomUUID(),actor,'dataset_update','dataset').run();
+ }catch(e){
+  // Audit logging is secondary. Do not report sync failure after app_data saved.
+  console.warn('ERP_AUDIT_LOG_SKIPPED',String(e?.message||e));
+ }
  return true;
 }
 async function updateDataset(env,actor,mutator){for(let attempt=0;attempt<5;attempt++){const snap=await dataset(env);const next=await mutator(snap.data);try{await writeDataset(env,next,actor,snap.revision);return next;}catch(e){if(String(e.message)!=='DATASET_CONFLICT')throw e;}}throw new Error('Concurrent update conflict. Please retry.');}
@@ -247,4 +264,4 @@ async function handle(req,env){if(req.method==='OPTIONS')return new Response(nul
  if(env.ASSETS && req.method==='GET') return env.ASSETS.fetch(req);
  return json({error:'Not found'},404);
 }
-export default {fetch:handle};
+export default {async fetch(req,env,ctx){try{return await handle(req,env);}catch(e){const message=String(e?.message||e||'Unknown Worker error');console.error('ERP_API_UNHANDLED_ERROR',message,e?.stack||'');return json({ok:false,error:message,code:'ERP_API_UNHANDLED_ERROR',build:ERP_WORKER_BUILD,requestPath:new URL(req.url).pathname},500);}}};
