@@ -354,6 +354,9 @@ async function saveVacationHomework(){
  let validSubject=subjects.some(x=>String(x).toLowerCase()===String(subject).toLowerCase())||(subject==='All Subjects'&&isClassInchargeForClass(st,cls));
  if(!['Summer Vacation','Winter Vacation'].includes(vacation)||!assigned.some(x=>normClass(x)===normClass(cls))||!validSubject)return alert('अपनी निर्धारित Class और Subject चुनें। All Subjects केवल उस कक्षा के Class Incharge के लिए उपलब्ध है।');
  if(!title)return alert('Homework Title भरें।');
+ if(!cloudToken)return alert('Cloud Login उपलब्ध नहीं है। पहले दोबारा Login करें।');
+ const workerStatus=await checkLiveWorkerBuild();
+ if(!workerStatus||workerStatus.attachmentStore!=='classwork_attachments')return alert('Testing Worker अभी पुराना है। केवल public/index.html अपडेट हुआ है। अब Testing Worker में V20 का root _worker.js भी Deploy करें; फिर दोबारा Upload करें।');
  if(!files.length)return alert('कम से कम एक JPG, PNG या PDF फाइल चुनें।');
  if(files.length>3||files.some(f=>f.size>500*1024||!(/\.(jpe?g|png|pdf)$/i.test(f.name))))return alert('अधिकतम 3 JPG/PNG/PDF फाइलें चुनें। हर फाइल 500 KB तक हो।');
  if(files.reduce((n,f)=>n+f.size,0)>1500*1024)return alert('सभी फाइलों का कुल आकार 1.5 MB से कम रखें।');
