@@ -356,7 +356,7 @@ async function saveVacationHomework(){
  if(!title)return alert('Homework Title भरें।');
  if(!files.length)return alert('कम से कम एक JPG, PNG या PDF फाइल चुनें।');
  if(files.length>3||files.some(f=>f.size>500*1024||!(/\.(jpe?g|png|pdf)$/i.test(f.name))))return alert('अधिकतम 3 JPG/PNG/PDF फाइलें चुनें। हर फाइल 500 KB तक हो।');
- if(files.reduce((n,f)=>n+f.size,0)>1500*1024)return alert('तीनों फाइलों का कुल आकार 1.5 MB तक रखें।');
+ if(files.reduce((n,f)=>n+f.size,0)>1500*1024)return alert('सभी फाइलों का कुल आकार 1.5 MB से कम रखें।');
  let before=(db.classwork||[]).slice();
  try{let attachments=await Promise.all(files.map(f=>new Promise((resolve,reject)=>{let r=new FileReader();r.onload=()=>resolve({name:f.name,type:f.type,data:r.result});r.onerror=reject;r.readAsDataURL(f)})));
  let record={_id:id(),staffId:st._id,teacher:st.name,date:localISODate(),class:cls,period:0,periodLabel:'Vacation',subject,topic:title,cw:'',hw:title,notes,workType:'vacation',vacation,title,attachments,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
