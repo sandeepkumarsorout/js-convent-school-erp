@@ -207,27 +207,7 @@ async function login(body,env){const role=body.role||'admin';let username=String
  return json({ok:true,build:'central-d1-vacation-attachment-500kb-20270101-v25-health-diagnostic',token:await issue({...u,mobile,staffId:user.staffId},env),user,data:filtered});
 }
 async function handle(req,env){if(req.method==='OPTIONS')return new Response(null,{headers:cors});const url=new URL(req.url),path=url.pathname;
- if(path==='/api/health'&&req.method==='GET'){
-  const build='central-d1-vacation-attachment-500kb-20270101-v26-health-source-fix';
-  const headers={...cors,'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store, no-cache, must-revalidate, proxy-revalidate','Pragma':'no-cache','Expires':'0','X-ERP-Worker-Build':build};
-  let database='disconnected',attachmentStore='unverified',attachmentStoreVerified=false,dbError=null,attachmentError=null;
-  try{
-   if(!env.DB)throw new Error('D1 binding env.DB is missing.');
-   await env.DB.prepare('SELECT 1').first();
-   database='connected';
-  }catch(e){dbError=String(e?.message||e);}
-  if(database==='connected'){
-   try{
-    await ensureClassworkAttachmentTable(env);
-    await env.DB.prepare('SELECT work_id,attachment_id,name,type,data FROM classwork_attachments LIMIT 1').all();
-    attachmentStore='classwork_attachments';
-    attachmentStoreVerified=true;
-   }catch(e){attachmentError=String(e?.message||e);}
-  }
-  const ok=database==='connected'&&attachmentStoreVerified;
-  const body={ok,service:'JS Convent School ERP',build,workerBuild:build,database,attachmentStore,attachmentStoreVerified,attachmentLimitKB:500,staffStudentFilter:'enabled',studentSource:'D1 dataset.students',classDirectoryPayload:'enabled',...(dbError?{databaseError:dbError}:{}),...(attachmentError?{attachmentError}:{}),checkedAt:new Date().toISOString()};
-  return new Response(JSON.stringify(body),{status:ok?200:(database==='connected'?503:503),headers});
- }
+ if(path==='/api/health'&&req.method==='GET'){const build='central-d1-vacation-attachment-500kb-20270101-v25-health-diagnostic';try{if(!env.DB)throw new Error('D1 binding DB is missing from this Worker deployment.');await env.DB.prepare('SELECT 1').first();await ensureClassworkAttachmentTable(env);await env.DB.prepare('SELECT work_id,attachment_id FROM classwork_attachments LIMIT 1').all();return json({ok:true,service:'JS Convent School ERP',database:'connected',build,attachmentStore:'classwork_attachments',attachmentStoreVerified:true,attachmentLimitKB:500,staffStudentFilter:'enabled',studentSource:'D1 dataset.students',classDirectoryPayload:'enabled'});}catch(e){return json({ok:false,service:'JS Convent School ERP',database:'disconnected',build,attachmentStore:'unverified',attachmentStoreVerified:false,error:String(e?.message||e),hint:'Cloudflare Worker में मौजूदा D1 binding का variable name DB होना चाहिए। मौजूदा database/binding को replace या reset न करें।'});}}
  if(path==='/api/status'&&req.method==='GET'){try{const r=await env.DB.prepare("SELECT COUNT(*) n FROM users WHERE role='admin' AND active=1").first();return json({ok:true,adminConfigured:r.n>0});}catch{return json({ok:false,error:'D1 not ready'},503);}}
  if(path==='/api/admin/setup'&&req.method==='POST'){const b=await req.json().catch(()=>({}));if(!b.username||!/^[0-9]{4,12}$/.test(String(b.pin||'')))return json({error:'Username and 4–12 digit PIN required'},400);const c=await env.DB.prepare("SELECT COUNT(*) n FROM users WHERE role='admin'").first();if(c.n)return json({error:'Admin already configured'},409);const salt=b64(crypto.getRandomValues(new Uint8Array(16))),ph=await pinHash(b.pin,salt);await env.DB.prepare('INSERT INTO users(id,username,role,salt,pin_hash) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),String(b.username).trim(),'admin',salt,ph).run();return json({ok:true},201);}
  if(path==='/api/login'&&req.method==='POST')return login(await req.json().catch(()=>({})),env);
