@@ -218,7 +218,7 @@ async function login(body,env){
  const role=body.role||'admin';
  const username=String(body.username||'').trim();
  const pin=String(body.pin||'');
- if(!/^\\d{4,12}$/.test(pin))return json({error:'PIN must be 4–12 digits'},400);
+ if(!/^\d{4,12}$/.test(pin))return json({error:'PIN must be 4–12 digits'},400);
  if(!env.DB)return json({error:'D1 binding DB is unavailable'},503);
  if(role==='admin'){
   const u=await env.DB.prepare("SELECT * FROM users WHERE username=? AND role='admin' AND active=1").bind(username).first();
