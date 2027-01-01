@@ -20,7 +20,7 @@ async function hydrateClassworkAttachments(env,d){
   const current=Array.isArray(w.attachments)?w.attachments:[];
   const merged=new Map();
   for(let i=0;i<current.length;i++){const a=current[i]||{};const aid=String(a.attachmentId||a.id||(`${w._id}:${i}`));merged.set(aid,{...a,attachmentId:aid});}
-  for(const a of stored){merged.set(String(a.attachment_id),{name:a.name,type:a.type||'',data:a.data,attachmentId:String(a.attachment_id)});}
+  for(const a of stored){merged.set(String(a.attachment_id),{name:a.name,type:a.type||'',data:a.data,attachmentId:String(a.attachment_id),stored:true});}
   w.attachments=[...merged.values()];
  }
  return d;
@@ -29,6 +29,8 @@ async function dataset(env){const r=await env.DB.prepare("SELECT data_json,updat
 async function writeDataset(env,d,actor,expectedRevision){
  await ensureClassworkAttachmentTable(env);
  const clean=JSON.parse(JSON.stringify(d));
+ // First persist every new/updated file. Do not delete old rows until the dataset
+ // pointer has been committed successfully; this protects files on failed saves.
  for(const w of (clean.classwork||[])){
   const files=Array.isArray(w.attachments)?w.attachments:[];
   const safe=[];
@@ -37,22 +39,37 @@ async function writeDataset(env,d,actor,expectedRevision){
    const aid=String(a.attachmentId||a.id||(`${w._id}:${i}`));
    if(data){
     await env.DB.prepare("INSERT INTO classwork_attachments(work_id,attachment_id,name,type,data,updated_at) VALUES(?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT(work_id,attachment_id) DO UPDATE SET name=excluded.name,type=excluded.type,data=excluded.data,updated_at=excluded.updated_at").bind(String(w._id),aid,String(a.name||'attachment').slice(0,240),String(a.type||''),data).run();
-    safe.push({name:String(a.name||'attachment').slice(0,240),type:String(a.type||''),attachmentId:aid});
+    safe.push({name:String(a.name||'attachment').slice(0,240),type:String(a.type||''),attachmentId:aid,stored:true});
    }else safe.push({...a,attachmentId:aid});
   }
   w.attachments=safe;
-  // Keep the attachment table in sync with the current attachment list.
-  // This allows intentional replacement/removal without re-hydrating stale files.
-  const keepIds=safe.map(a=>String(a.attachmentId||'')).filter(Boolean);
+ }
+ const payload=JSON.stringify(clean);
+ if(enc.encode(payload).length>1800000)throw new Error('School dataset is larger than the safe D1 record limit even after CW/HW attachments were separated.');
+ let result;
+ if(expectedRevision){
+  result=await env.DB.prepare("UPDATE app_data SET data_json=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE data_key='dataset' AND updated_at=?").bind(payload,expectedRevision).run();
+ }else{
+  result=await env.DB.prepare("INSERT INTO app_data(data_key,data_json,updated_at) SELECT ?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE NOT EXISTS (SELECT 1 FROM app_data WHERE data_key='dataset')").bind('dataset',payload).run();
+ }
+ if(!result?.meta?.changes)throw new Error('DATASET_CONFLICT');
+ // Only after the dataset save succeeds, remove attachments that are no longer
+ // referenced. If classwork is intentionally empty, clearing this table is valid.
+ for(const w of (clean.classwork||[])){
+  const keepIds=(Array.isArray(w.attachments)?w.attachments:[]).map(a=>String(a?.attachmentId||'')).filter(Boolean);
   if(keepIds.length){
-   const placeholders=keepIds.map(()=>'?').join(',');
-   await env.DB.prepare(`DELETE FROM classwork_attachments WHERE work_id=? AND attachment_id NOT IN (${placeholders})`).bind(String(w._id),...keepIds).run();
+   const marks=keepIds.map(()=>'?').join(',');
+   await env.DB.prepare(`DELETE FROM classwork_attachments WHERE work_id=? AND attachment_id NOT IN (${marks})`).bind(String(w._id),...keepIds).run();
   }else{
    await env.DB.prepare("DELETE FROM classwork_attachments WHERE work_id=?").bind(String(w._id)).run();
   }
  }
- const payload=JSON.stringify(clean);if(enc.encode(payload).length>1800000)throw new Error('School dataset is larger than the safe D1 record limit even after CW/HW attachments were separated.');
- let result;if(expectedRevision){result=await env.DB.prepare("UPDATE app_data SET data_json=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE data_key='dataset' AND updated_at=?").bind(payload,expectedRevision).run();}else{result=await env.DB.prepare("INSERT INTO app_data(data_key,data_json,updated_at) SELECT ?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE NOT EXISTS (SELECT 1 FROM app_data WHERE data_key='dataset')").bind('dataset',payload).run();}if(!result?.meta?.changes)throw new Error('DATASET_CONFLICT');await env.DB.prepare('INSERT INTO audit_log(id,actor,action,data_key) VALUES(?,?,?,?)').bind(crypto.randomUUID(),actor,'dataset_update','dataset').run();return true;}
+ const workIds=(clean.classwork||[]).map(w=>String(w._id||'')).filter(Boolean);
+ if(workIds.length){const marks=workIds.map(()=>'?').join(',');await env.DB.prepare(`DELETE FROM classwork_attachments WHERE work_id NOT IN (${marks})`).bind(...workIds).run();}
+ else {await env.DB.prepare('DELETE FROM classwork_attachments').run();}
+ await env.DB.prepare('INSERT INTO audit_log(id,actor,action,data_key) VALUES(?,?,?,?)').bind(crypto.randomUUID(),actor,'dataset_update','dataset').run();
+ return true;
+}
 async function updateDataset(env,actor,mutator){for(let attempt=0;attempt<5;attempt++){const snap=await dataset(env);const next=await mutator(snap.data);try{await writeDataset(env,next,actor,snap.revision);return next;}catch(e){if(String(e.message)!=='DATASET_CONFLICT')throw e;}}throw new Error('Concurrent update conflict. Please retry.');}
 const norm=v=>String(v||'').replace(/\D/g,'');
 // Normalize student identifiers consistently across Admin, Teacher and Parent views.
