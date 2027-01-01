@@ -41,6 +41,15 @@ async function writeDataset(env,d,actor,expectedRevision){
    }else safe.push({...a,attachmentId:aid});
   }
   w.attachments=safe;
+  // Keep the attachment table in sync with the current attachment list.
+  // This allows intentional replacement/removal without re-hydrating stale files.
+  const keepIds=safe.map(a=>String(a.attachmentId||'')).filter(Boolean);
+  if(keepIds.length){
+   const placeholders=keepIds.map(()=>'?').join(',');
+   await env.DB.prepare(`DELETE FROM classwork_attachments WHERE work_id=? AND attachment_id NOT IN (${placeholders})`).bind(String(w._id),...keepIds).run();
+  }else{
+   await env.DB.prepare("DELETE FROM classwork_attachments WHERE work_id=?").bind(String(w._id)).run();
+  }
  }
  const payload=JSON.stringify(clean);if(enc.encode(payload).length>1800000)throw new Error('School dataset is larger than the safe D1 record limit even after CW/HW attachments were separated.');
  let result;if(expectedRevision){result=await env.DB.prepare("UPDATE app_data SET data_json=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE data_key='dataset' AND updated_at=?").bind(payload,expectedRevision).run();}else{result=await env.DB.prepare("INSERT INTO app_data(data_key,data_json,updated_at) SELECT ?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE NOT EXISTS (SELECT 1 FROM app_data WHERE data_key='dataset')").bind('dataset',payload).run();}if(!result?.meta?.changes)throw new Error('DATASET_CONFLICT');await env.DB.prepare('INSERT INTO audit_log(id,actor,action,data_key) VALUES(?,?,?,?)').bind(crypto.randomUUID(),actor,'dataset_update','dataset').run();return true;}
