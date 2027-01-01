@@ -27,6 +27,7 @@ async function hydrateClassworkAttachments(env,d){
  return d;
 }
 async function dataset(env){const r=await env.DB.prepare("SELECT data_json,updated_at FROM app_data WHERE data_key='dataset'").first();const d=r?JSON.parse(r.data_json):{};await hydrateClassworkAttachments(env,d);return {data:d,revision:r?String(r.updated_at||''):''};}
+async function datasetCore(env){const r=await env.DB.prepare("SELECT data_json,updated_at FROM app_data WHERE data_key='dataset'").first();const d=r?JSON.parse(r.data_json):{};return {data:d,revision:r?String(r.updated_at||''):''};}
 async function writeDataset(env,d,actor,expectedRevision){
  await ensureClassworkAttachmentTable(env);
  const clean=JSON.parse(JSON.stringify(d));
@@ -213,16 +214,48 @@ function inchargeClassList(st){const v=st?.classInchargeClasses;let raw=Array.is
 function isActiveStudent(x){const status=String(x?.status??x?.studentStatus??x?.student_status??'Active').trim().toLowerCase();return !['left','inactive','withdrawn','removed','transferred','deactivated','not active'].includes(status);}
 function filterStaff(d,mobile){const s=(d.staff||[]).find(x=>norm(x.mobile)===mobile&&String(x.status||'Active').trim().toLowerCase()!=='inactive');if(!s)return null;const assignedClasses=assignedClassList(s),inchargeClasses=inchargeClassList(s),allVisibleClasses=[...new Set([...assignedClasses,...inchargeClasses])],visibleSet=new Set(allVisibleClasses.map(normClass).filter(Boolean)),inchargeSet=new Set(inchargeClasses.map(normClass).filter(Boolean));const allStudents=Array.isArray(d.students)?d.students:[],activeStudents=allStudents.filter(isActiveStudent),matchedClass=x=>allVisibleClasses.find(c=>studentMatchesClass(x,c))||'',visibleStudents=activeStudents.filter(x=>allVisibleClasses.some(c=>studentMatchesClass(x,c))).map(x=>({...x,class:matchedClass(x)||studentClassOf(x),srNo:x.srNo??x.rollNo??x.roll_no??'',admissionNo:x.admissionNo??x.admission_no??'',name:x.name??x.studentName??x.student_name??'',father:x.father??x.fatherName??x.father_name??'',section:x.section??x.sectionName??x.section_name??'',mobile:x.mobile??x.parentMobile??x.parent_mobile??'',status:x.status??x.studentStatus??x.student_status??'Active'}));const rosterStudents=visibleStudents.filter(x=>inchargeClasses.some(c=>studentMatchesClass(x,c)));const classNames=[];const seenClassKeys=new Set();for(const c of inchargeClasses){const k=normClass(c);if(k&&!seenClassKeys.has(k)){seenClassKeys.add(k);classNames.push(c);}}const classCounts=classNames.map(c=>({class:c,normalized:normClass(c),activeCount:rosterStudents.filter(x=>studentMatchesClass(x,c)).length}));return {settings:d.settings||{},staff:[s],students:visibleStudents,pendingStudentEntries:(d.pendingStudentEntries||[]).filter(x=>x.staffId===s._id),classDirectory:{classes:classNames,students:rosterStudents,studentCount:rosterStudents.length,sourceStudentCount:allStudents.length,activeStudentCount:activeStudents.length,classCounts,studentClassFields:['class','className','grade','standard','class_name','class_name_text','studentClass','student_class','classText','class_text','class_label','classLabel','classTitle','class_title','classDisplayName','class_display_name','classStandard','class_standard','classId','class_id','classCode','class_code','classLevel','class_level','gradeName','grade_name','standardName','standard_name','currentClass','current_class'],statusFields:['status','studentStatus','student_status']},classwork:(d.classwork||[]).filter(x=>x.staffId===s._id),exams:(d.exams||[]).filter(x=>visibleSet.has(normClass(x.class??x.className))),leaveRequests:(d.leaveRequests||[]).filter(x=>x.staffId===s._id),timetable:(d.timetable||[]).filter(x=>visibleSet.has(normClass(x.class??x.className))),announcements:d.announcements||[]};}
 async function issue(user,env){return sign({sub:user.id,username:user.username,role:user.role,mobile:user.mobile||null,staffId:user.staffId||null,exp:Date.now()+8*60*60*1000},env.SESSION_SECRET);}
-async function login(body,env){const role=body.role||'admin';let username=String(body.username||'').trim(),pin=String(body.pin||'');if(!/^\d{4,12}$/.test(pin))return json({error:'PIN must be 4–12 digits'},400);
- if(role==='admin'){const u=await env.DB.prepare("SELECT * FROM users WHERE username=? AND role='admin' AND active=1").bind(username).first();if(!u||await pinHash(pin,u.salt)!==u.pin_hash)return json({error:'Invalid login'},401);return json({ok:true,token:await issue({id:u.id,username:u.username,role:'admin'},env),user:{role:'admin',name:'Administrator'}});}
- const mobile=norm(body.mobile);if(mobile.length!==10||!['parent','staff'].includes(role))return json({error:'Invalid login details'},400);
- const key=role+':'+mobile;let u=await env.DB.prepare('SELECT * FROM users WHERE username=? AND active=1').bind(key).first();
- if(u){if(await pinHash(pin,u.salt)!==u.pin_hash)return json({error:'Invalid mobile or PIN'},401);}
- else {const d=(await dataset(env)).data;let record=null;if(role==='parent')record=(d.parentAccounts||[]).find(x=>norm(x.mobile)===mobile);else record=(d.staff||[]).find(x=>norm(x.mobile)===mobile&&(x.status||'Active')!=='Inactive');if(!record||record.pinHash!==legacyHash(pin))return json({error:'Invalid mobile or PIN. Admin must first sync the school data; existing PIN may need reset.'},401);
- const salt=b64(crypto.getRandomValues(new Uint8Array(16))),ph=await pinHash(pin,salt),id=crypto.randomUUID();await env.DB.prepare('INSERT INTO users(id,username,role,salt,pin_hash) VALUES(?,?,?,?,?)').bind(id,key,role,salt,ph).run();u={id,username:key,role};}
- const d=(await dataset(env)).data,filtered=role==='parent'?filterParent(d,mobile):filterStaff(d,mobile);if(!filtered)return json({error:'No active linked student or staff account found'},403);
- const user=role==='parent'?{role,mobile,name:filtered.parentAccounts[0].guardian||'Parent'}:{role,mobile,staffId:filtered.staff[0]._id,name:filtered.staff[0].name};
- return json({ok:true,build:'central-d1-vacation-attachment-500kb-20270101-v25-health-diagnostic',token:await issue({...u,mobile,staffId:user.staffId},env),user,data:filtered});
+async function login(body,env){
+ const role=body.role||'admin';
+ const username=String(body.username||'').trim();
+ const pin=String(body.pin||'');
+ if(!/^\\d{4,12}$/.test(pin))return json({error:'PIN must be 4–12 digits'},400);
+ if(!env.DB)return json({error:'D1 binding DB is unavailable'},503);
+ if(role==='admin'){
+  const u=await env.DB.prepare("SELECT * FROM users WHERE username=? AND role='admin' AND active=1").bind(username).first();
+  if(!u||await pinHash(pin,u.salt)!==u.pin_hash)return json({error:'Invalid login'},401);
+  return json({ok:true,token:await issue({id:u.id,username:u.username,role:'admin'},env),user:{role:'admin',name:'Administrator'}});
+ }
+ const mobile=norm(body.mobile);
+ if(mobile.length!==10||!['parent','staff'].includes(role))return json({error:'Invalid login details'},400);
+ const key=role+':'+mobile;
+ let u=await env.DB.prepare('SELECT * FROM users WHERE username=? AND active=1').bind(key).first();
+ // Read only the core dataset during authentication. Loading every attachment
+ // is not required to verify a PIN and must not prevent Parent/Staff login.
+ const snap=await datasetCore(env);
+ const d=snap.data;
+ if(u){
+  if(await pinHash(pin,u.salt)!==u.pin_hash)return json({error:'Invalid mobile or PIN'},401);
+ }else{
+  let record=null;
+  if(role==='parent')record=(d.parentAccounts||[]).find(x=>norm(x.mobile)===mobile);
+  else record=(d.staff||[]).find(x=>norm(x.mobile)===mobile&&(x.status||'Active')!=='Inactive');
+  if(!record||record.pinHash!==legacyHash(pin))return json({error:'Invalid mobile or PIN. Admin must first sync the school data; existing PIN may need reset.'},401);
+  const salt=b64(crypto.getRandomValues(new Uint8Array(16))),ph=await pinHash(pin,salt),id=crypto.randomUUID();
+  await env.DB.prepare('INSERT INTO users(id,username,role,salt,pin_hash) VALUES(?,?,?,?,?)').bind(id,key,role,salt,ph).run();
+  u={id,username:key,role};
+ }
+ const filtered=role==='parent'?filterParent(d,mobile):filterStaff(d,mobile);
+ if(!filtered)return json({error:'No active linked student or staff account found'},403);
+ const user=role==='parent'
+  ?{role,mobile,name:filtered.parentAccounts?.[0]?.guardian||'Parent'}
+  :{role,mobile,staffId:filtered.staff?.[0]?._id,name:filtered.staff?.[0]?.name||'Staff'};
+ const token=await issue({...u,mobile,staffId:user.staffId},env);
+ // Attachments are supplementary to authentication. If attachment hydration is
+ // temporarily unavailable, still allow a valid parent/staff login; the app
+ // can fetch the latest data separately after the session is established.
+ try{await hydrateClassworkAttachments(env,filtered);}
+ catch(e){console.warn('ERP_LOGIN_ATTACHMENT_HYDRATION_DEFERRED',String(e?.message||e));}
+ return json({ok:true,build:ERP_WORKER_BUILD,token,user,data:filtered});
 }
 async function handle(req,env){if(req.method==='OPTIONS')return new Response(null,{headers:cors});const url=new URL(req.url),path=url.pathname;
  if(path==='/api/health'&&req.method==='GET'){const build='central-d1-vacation-attachment-500kb-20270101-v25-health-diagnostic';try{if(!env.DB)throw new Error('D1 binding DB is missing from this Worker deployment.');await env.DB.prepare('SELECT 1').first();await ensureClassworkAttachmentTable(env);await env.DB.prepare('SELECT work_id,attachment_id FROM classwork_attachments LIMIT 1').all();return json({ok:true,service:'JS Convent School ERP',database:'connected',build,attachmentStore:'classwork_attachments',attachmentStoreVerified:true,attachmentLimitKB:500,staffStudentFilter:'enabled',studentSource:'D1 dataset.students',classDirectoryPayload:'enabled'});}catch(e){return json({ok:false,service:'JS Convent School ERP',database:'disconnected',build,attachmentStore:'unverified',attachmentStoreVerified:false,error:String(e?.message||e),hint:'Cloudflare Worker में मौजूदा D1 binding का variable name DB होना चाहिए। मौजूदा database/binding को replace या reset न करें।'});}}
