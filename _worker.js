@@ -1,10 +1,13 @@
 const cors={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Methods":"GET,POST,PUT,OPTIONS","Access-Control-Allow-Headers":"Content-Type,Authorization"};
-const ERP_WORKER_BUILD='js-convent-erp-v38-skip-unchanged-cw-attachments-20270102';
+const ERP_WORKER_BUILD='js-convent-erp-v39-free-cpu-auth-20270102';
 const json=(v,s=200)=>new Response(JSON.stringify(v),{status:s,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store, no-cache, must-revalidate, proxy-revalidate","Pragma":"no-cache","Expires":"0","X-ERP-Worker-Build":ERP_WORKER_BUILD,...cors}});
 const enc=new TextEncoder(), dec=new TextDecoder();
 const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b)));
 const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 async function pinHash(pin,salt){const k=await crypto.subtle.importKey('raw',enc.encode(String(pin)),'PBKDF2',false,['deriveBits']);return b64(await crypto.subtle.deriveBits({name:'PBKDF2',salt:unb64(salt),iterations:100000,hash:'SHA-256'},k,256));}
+// Fast server-peppered PIN verifier for Cloudflare Free (10 ms CPU). The pepper must be a Worker secret.
+async function fastPinHash(pin,username,env){const pepper=String(env.PIN_PEPPER||env.SESSION_SECRET||'');if(pepper.length<32)throw new Error('PIN_PEPPER secret (32+ chars) is required');const k=await crypto.subtle.importKey('raw',enc.encode(pepper),{name:'HMAC',hash:'SHA-256'},false,['sign']);return 'hmac-v1:'+b64(await crypto.subtle.sign('HMAC',k,enc.encode(String(username)+'\n'+String(pin))));}
+async function verifyStoredPin(pin,u,env){if(String(u.pin_hash||'').startsWith('hmac-v1:'))return (await fastPinHash(pin,u.username,env))===u.pin_hash;return (await pinHash(pin,u.salt))===u.pin_hash;}
 async function sign(p,secret){const body=b64(enc.encode(JSON.stringify(p))),k=await crypto.subtle.importKey('raw',enc.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);return body+'.'+b64(await crypto.subtle.sign('HMAC',k,enc.encode(body)));}
 async function verify(t,secret){try{const [body,sig]=t.split('.'),k=await crypto.subtle.importKey('raw',enc.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['verify']);if(!await crypto.subtle.verify('HMAC',k,unb64(sig),enc.encode(body)))return null;const p=JSON.parse(dec.decode(unb64(body)));return p.exp>Date.now()?p:null;}catch{return null;}}
 function legacyHash(pin){let h=2166136261;for(const c of 'JSC-V6:'+String(pin)){h^=c.charCodeAt(0);h=Math.imul(h,16777619);}return 'local-'+(h>>>0).toString(16);}
@@ -245,7 +248,7 @@ async function login(body,env){
  if(!env.DB)return json({error:'D1 binding DB is unavailable'},503);
  if(role==='admin'){
   const u=await env.DB.prepare("SELECT * FROM users WHERE username=? AND role='admin' AND active=1").bind(username).first();
-  if(!u||await pinHash(pin,u.salt)!==u.pin_hash)return json({error:'Invalid login'},401);
+  if(!u||!await verifyStoredPin(pin,u,env))return json({error:'Invalid login'},401);
   return json({ok:true,token:await issue({id:u.id,username:u.username,role:'admin'},env),user:{role:'admin',name:'Administrator'}});
  }
  const mobile=norm(body.mobile);
@@ -256,14 +259,20 @@ async function login(body,env){
  // is not required to verify a PIN and must not prevent Parent/Staff login.
  const snap=await datasetCore(env);
  const d=snap.data;
+ let record=null;
+ if(role==='parent')record=(d.parentAccounts||[]).find(x=>norm(x.mobile)===mobile);
+ else record=(d.staff||[]).find(x=>norm(x.mobile)===mobile&&(x.status||'Active')!=='Inactive');
+ if(!record)return json({error:'Invalid mobile or PIN. Admin must first sync the school data.'},401);
+ // Existing ERP PINs are stored as the legacy account hash in the dataset. Verify
+ // against that value (constant-time HMAC is introduced for future logins) rather
+ // than running 100k PBKDF2 rounds on every Free-plan request.
+ if(record.pinHash!==legacyHash(pin))return json({error:'Invalid mobile or PIN'},401);
+ const ph=await fastPinHash(pin,key,env);
  if(u){
-  if(await pinHash(pin,u.salt)!==u.pin_hash)return json({error:'Invalid mobile or PIN'},401);
+  if(!String(u.pin_hash||'').startsWith('hmac-v1:'))await env.DB.prepare('UPDATE users SET pin_hash=? WHERE username=?').bind(ph,key).run();
+  else if(u.pin_hash!==ph)return json({error:'Invalid mobile or PIN'},401);
  }else{
-  let record=null;
-  if(role==='parent')record=(d.parentAccounts||[]).find(x=>norm(x.mobile)===mobile);
-  else record=(d.staff||[]).find(x=>norm(x.mobile)===mobile&&(x.status||'Active')!=='Inactive');
-  if(!record||record.pinHash!==legacyHash(pin))return json({error:'Invalid mobile or PIN. Admin must first sync the school data; existing PIN may need reset.'},401);
-  const salt=b64(crypto.getRandomValues(new Uint8Array(16))),ph=await pinHash(pin,salt),id=crypto.randomUUID();
+  const salt='fast-v1',id=crypto.randomUUID();
   await env.DB.prepare('INSERT INTO users(id,username,role,salt,pin_hash) VALUES(?,?,?,?,?)').bind(id,key,role,salt,ph).run();
   u={id,username:key,role};
  }
@@ -283,7 +292,17 @@ async function login(body,env){
 async function handle(req,env){if(req.method==='OPTIONS')return new Response(null,{headers:cors});const url=new URL(req.url),path=url.pathname;
  if(path==='/api/health'&&req.method==='GET'){const build=ERP_WORKER_BUILD;try{if(!env.DB)throw new Error('D1 binding DB is missing from this Worker deployment.');await env.DB.prepare('SELECT 1').first();await ensureClassworkAttachmentTable(env);await env.DB.prepare('SELECT work_id,attachment_id FROM classwork_attachments LIMIT 1').all();return json({ok:true,service:'JS Convent School ERP',database:'connected',build,attachmentStore:'classwork_attachments',attachmentStoreVerified:true,attachmentLimitKB:500,staffStudentFilter:'enabled',studentSource:'D1 dataset.students',classDirectoryPayload:'enabled'});}catch(e){return json({ok:false,service:'JS Convent School ERP',database:'disconnected',build,attachmentStore:'unverified',attachmentStoreVerified:false,error:String(e?.message||e),hint:'Cloudflare Worker में मौजूदा D1 binding का variable name DB होना चाहिए। मौजूदा database/binding को replace या reset न करें।'});}}
  if(path==='/api/status'&&req.method==='GET'){try{const r=await env.DB.prepare("SELECT COUNT(*) n FROM users WHERE role='admin' AND active=1").first();return json({ok:true,adminConfigured:r.n>0});}catch{return json({ok:false,error:'D1 not ready'},503);}}
- if(path==='/api/admin/setup'&&req.method==='POST'){const b=await req.json().catch(()=>({}));if(!b.username||!/^[0-9]{4,12}$/.test(String(b.pin||'')))return json({error:'Username and 4–12 digit PIN required'},400);const c=await env.DB.prepare("SELECT COUNT(*) n FROM users WHERE role='admin'").first();if(c.n)return json({error:'Admin already configured'},409);const salt=b64(crypto.getRandomValues(new Uint8Array(16))),ph=await pinHash(b.pin,salt);await env.DB.prepare('INSERT INTO users(id,username,role,salt,pin_hash) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),String(b.username).trim(),'admin',salt,ph).run();return json({ok:true},201);}
+ if(path==='/api/admin/setup'&&req.method==='POST'){const b=await req.json().catch(()=>({}));if(!b.username||!/^[0-9]{4,12}$/.test(String(b.pin||'')))return json({error:'Username and 4–12 digit PIN required'},400);const c=await env.DB.prepare("SELECT COUNT(*) n FROM users WHERE role='admin'").first();if(c.n)return json({error:'Admin already configured'},409);const adminName=String(b.username).trim(),salt='fast-v1',ph=await fastPinHash(b.pin,adminName,env);await env.DB.prepare('INSERT INTO users(id,username,role,salt,pin_hash) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),adminName,'admin',salt,ph).run();return json({ok:true},201);}
+ if(path==='/api/admin/recover'&&req.method==='POST'){
+  const b=await req.json().catch(()=>({}));
+  const recovery=String(env.ADMIN_RECOVERY_KEY||'');
+  if(recovery.length<32||String(req.headers.get('X-Admin-Recovery-Key')||'')!==recovery)return json({error:'Admin recovery is not configured or key is invalid'},403);
+  if(!b.username||!/^[0-9]{4,12}$/.test(String(b.pin||'')))return json({error:'Username and 4–12 digit PIN required'},400);
+  const name=String(b.username).trim(),ph=await fastPinHash(b.pin,name,env);
+  const result=await env.DB.prepare("UPDATE users SET pin_hash=?,salt='fast-v1',active=1 WHERE username=? AND role='admin'").bind(ph,name).run();
+  if(!result?.meta?.changes)return json({error:'Admin account not found; no account was created'},404);
+  return json({ok:true,message:'Admin PIN verifier migrated to fast HMAC'});
+ }
  if(path==='/api/login'&&req.method==='POST')return login(await req.json().catch(()=>({})),env);
  const token=(req.headers.get('Authorization')||'').replace(/^Bearer\s+/i,'');const session=token?await verify(token,env.SESSION_SECRET):null;if(!session)return json({error:'Authentication required'},401);
  if(path==='/api/student-entry'&&req.method==='POST'){
