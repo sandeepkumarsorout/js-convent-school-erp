@@ -1,5 +1,5 @@
 const cors={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Methods":"GET,POST,PUT,OPTIONS","Access-Control-Allow-Headers":"Content-Type,Authorization"};
-const ERP_WORKER_BUILD='js-convent-erp-v39-free-cpu-auth-20270102';
+const ERP_WORKER_BUILD='js-convent-erp-v42-isolate-dataset-cache-20270102';
 const json=(v,s=200)=>new Response(JSON.stringify(v),{status:s,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store, no-cache, must-revalidate, proxy-revalidate","Pragma":"no-cache","Expires":"0","X-ERP-Worker-Build":ERP_WORKER_BUILD,...cors}});
 const enc=new TextEncoder(), dec=new TextDecoder();
 const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b)));
@@ -37,7 +37,25 @@ async function hydrateClassworkAttachments(env,d){
  return d;
 }
 async function dataset(env){const r=await env.DB.prepare("SELECT data_json,updated_at FROM app_data WHERE data_key='dataset'").first();const d=r?JSON.parse(r.data_json):{};await hydrateClassworkAttachments(env,d);return {data:d,revision:r?String(r.updated_at||''):''};}
-async function datasetCore(env){const r=await env.DB.prepare("SELECT data_json,updated_at FROM app_data WHERE data_key='dataset'").first();const d=r?JSON.parse(r.data_json):{};return {data:d,revision:r?String(r.updated_at||''):''};}
+// V42: short-lived per-isolate dataset cache. Every request first checks the
+// tiny revision column; the large JSON blob is fetched and parsed only when the
+// revision changes or the 400 ms cache window expires. This reduces repeated
+// JSON.parse work during login/retry bursts without making cached data permanent.
+let ERP_DATASET_CACHE=null;
+const ERP_DATASET_CACHE_TTL_MS=400;
+async function datasetCore(env){
+ const now=Date.now();
+ const rev=await env.DB.prepare("SELECT updated_at FROM app_data WHERE data_key='dataset'").first();
+ const revision=rev?String(rev.updated_at||''):'';
+ if(ERP_DATASET_CACHE&&ERP_DATASET_CACHE.revision===revision&&now-ERP_DATASET_CACHE.loadedAt<ERP_DATASET_CACHE_TTL_MS){
+  return {data:ERP_DATASET_CACHE.data,revision};
+ }
+ const row=await env.DB.prepare("SELECT data_json,updated_at FROM app_data WHERE data_key='dataset'").first();
+ const data=row?JSON.parse(row.data_json):{};
+ const actualRevision=row?String(row.updated_at||''):'';
+ ERP_DATASET_CACHE={data,revision:actualRevision,loadedAt:Date.now()};
+ return {data,revision:actualRevision};
+}
 function classworkPayloadChanged(existing,incoming){
  if(!Array.isArray(incoming))return false;
  const normalize=rows=>(Array.isArray(rows)?rows:[]).map(w=>{
@@ -80,6 +98,7 @@ async function writeDataset(env,d,actor,expectedRevision,{persistAttachments=tru
   result=await env.DB.prepare("INSERT INTO app_data(data_key,data_json,updated_at) SELECT ?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE NOT EXISTS (SELECT 1 FROM app_data WHERE data_key='dataset')").bind('dataset',payload).run();
  }
  if(!result?.meta?.changes)throw new Error('DATASET_CONFLICT');
+ // A successful write invalidates this isolate's cached dataset immediately.\n ERP_DATASET_CACHE=null;
 
  // The primary dataset is now committed. Maintenance work must never turn a
  // successful save into a failed Cloud Sync response. Skip all attachment maintenance
